@@ -1,26 +1,25 @@
 /**
- * Workbench pane: one run (S4). Read-only over runs/evqa/<run_id>/ (evqa/contracts.py). Left: the runs (newest
- * first) and the run's questions. Right: the seven steps for the chosen question, top to bottom: question and
- * intent card, Spec, Find, Extract, Answer, events, the score if eval.json exists, and (8, closed until opened) the
- * rows drawn inside the question's piece of the seed graph (QuestionGraph). A missing file shows as
- * "not written yet", so a half-written run still opens. Clicking a quote or a passage opens the paper with it marked.
- * Each question has a "why" link: per true fact, right or wrong, the step that lost it, the passage, the row and its
- * quote, in plain words (GET .../explain/{qid}, backend/evqa/explain.py; practice runs only).
+ * Workbench pane: one run (S4). Read-only over runs/evqa/<run_id>/ (evqa/contracts.py). Left: the runs of the chosen
+ * domain (benchmark runs by system, then the rest; runList.ts) and the run's questions, each with its mark
+ * (right, partly right, wrong). Right: the seven steps for the chosen question, top to bottom: question and
+ * intent card (GET /api/evqa/ask/questions/{domain}), Spec, Find, Extract, Answer, events, and the score if eval.json
+ * exists. A missing file shows as "not written yet", so a half-written run still opens. Clicking a quote, a passage
+ * or a cited paper opens the paper (GET /api/evqa/papers/{domain}/{paper}) with the place marked.
  * A baseline run (PaperQA2, long context; evqa/baselines) has no Spec, Extract or structured Answer: its steps are the
  * question, what it read (find.jsonl), its answer text with citations, and the claims read from that text.
  */
 import { type ReactNode, useState } from "react"
 
-import { useQuestion } from "@/api/evqaQuestions"
-import { type Answer, type ExplainFact, type FindHit, type Passage, type Row, type RunDetail, type RunEvent, type Spec,
-  type TextAnswer, type TextClaims, isBaseline, isBroken, ok, useExplain, useRun, useRuns } from "@/api/evqaRuns"
+import { useAskQuestions } from "@/api/evqaAsk"
+import { type Answer, type FindHit, type Passage, type Row, type RunDetail, type RunEvent, type RunItem, type Spec,
+  type TextAnswer, type TextClaims, isBaseline, isBroken, ok, useRun, useRuns } from "@/api/evqaRuns"
 import { CardsSkeleton, ErrorState } from "@/components/states"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 
-import { FactTable, QuestionScores } from "./EvalPane"
+import { FactTable, QuestionScores, TargetTable } from "./EvalPane"
 import { PaperDrawer, type PaperSpan } from "./PaperDrawer"
-import { QuestionGraph } from "./QuestionGraph"
+import { MARK_CLASS, MARK_WORD, type Mark, SYSTEMS, defaultRun, groupRuns, markOf, percent, runTitle } from "./runList"
 
 type Open = (s: PaperSpan) => void
 const unitName = (u: string | undefined) => (u ? (u.split(/[#/]/).pop() ?? u) : "")
@@ -63,18 +62,21 @@ function Table({ head, label, children }: { head: string[]; label: string; child
 }
 
 // ---------------------------------------------------------------- 1 question
+/** The question text and its intent card, as the pipeline sees them (the Ask pane's question list of the domain). */
 function QuestionStep({ domain, qid, spec }: { domain: string; qid: string; spec: Spec | null }) {
-  const q = useQuestion(domain, qid)
+  const all = useAskQuestions(domain)
+  const q = all.data?.find((x) => x.qid === qid)
+  const card = q?.intent_card.filter((e) => e.answer) ?? []
   return (
     <Step n={1} title="Question and intent card">
-      <p className="text-lg font-medium">{q.data?.question ?? spec?.question ?? qid}</p>
-      {q.isPending && <CardsSkeleton count={1} />}
-      {q.isError && <p className="text-sm text-muted-foreground">No intent card found for {qid}.</p>}
-      {q.data && (
+      <p className="text-lg font-medium">{q?.question ?? spec?.question ?? qid}</p>
+      {all.isPending && <CardsSkeleton count={1} />}
+      {!all.isPending && card.length === 0 && <p className="text-sm text-muted-foreground">No intent card found for {qid}.</p>}
+      {card.length > 0 && (
         <dl className="grid gap-2 sm:grid-cols-[minmax(0,200px)_1fr]">
-          {q.data.intent_card.map((e) => (
+          {card.map((e) => (
             <div key={e.point} className="contents">
-              <dt className="text-sm font-medium">{e.label}<div className="text-xs font-normal text-muted-foreground">{e.ask}</div></dt>
+              <dt className="text-sm font-medium">{e.point}</dt>
               <dd className="text-sm">{e.answer}</dd>
             </div>
           ))}
@@ -85,7 +87,7 @@ function QuestionStep({ domain, qid, spec }: { domain: string; qid: string; spec
 }
 
 // ---------------------------------------------------------------- 2 spec
-function NameLine({ role, n }: { role: string; n: { label: string; synonyms?: string[]; definition?: string; known?: boolean } }) {
+export function NameLine({ role, n }: { role: string; n: { label: string; synonyms?: string[]; definition?: string; known?: boolean } }) {
   return (
     <li>
       <span className="text-muted-foreground">{role}:</span> <b>{n.label}</b>{" "}
@@ -189,7 +191,8 @@ function FindStep({ hits, closedBook, open, n = 3, title = "Find: papers and pas
       {good.map((h) => (
         <div key={h.paper} className={cn("space-y-2 rounded-md border p-2", h.screen === "no" && "opacity-60")}>
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-mono text-sm font-semibold">{h.paper}</span>
+            <button type="button" title={`Open ${h.paper}`} className="font-mono text-sm font-semibold underline"
+              onClick={() => open({ paper: h.paper, start: -1, end: -1, label: "Found by this step" })}>{h.paper}</button>
             {(h.sources ?? []).map((s) => <Badge key={s} variant="secondary">{s}</Badge>)}
             <Badge variant="outline" className={SCREEN[h.screen ?? "unsure"]}>screen: {h.screen ?? "unsure"}</Badge>
           </div>
@@ -338,7 +341,10 @@ function ClaimsStep({ n, tc, broken }: { n: number; tc: TextClaims | null; broke
 // ---------------------------------------------------------------- 6 events
 const num = (x: unknown) => (typeof x === "number" ? x : 0)
 
-function EventsStep({ events, n = 6 }: { events: RunEvent[]; n?: number }) {
+function EventsStep({ events: every, n = 6 }: { events: RunEvent[]; n?: number }) {
+  // a later re-run that found the step's file already there logs "skipped": no work, so only counted
+  const events = every.filter((e) => !(e.kind === "info" && e.data?.skipped === true))
+  const skipped = every.length - events.length
   const ends = events.filter((e) => e.kind === "end")
   const llm = ends.reduce((acc, e) => {
     const l = (e.data?.llm ?? {}) as Record<string, unknown>
@@ -347,7 +353,8 @@ function EventsStep({ events, n = 6 }: { events: RunEvent[]; n?: number }) {
   const problems = events.filter((e) => e.kind === "problem")
   return (
     <Step n={n} title="Events and LLM calls" status={`${llm.requests} LLM calls (${llm.hits} from cache), ${problems.length} problems`}>
-      {events.length === 0 ? <p className="text-sm text-muted-foreground">No events for this question (the API sends only the last 200 lines).</p> : (
+      {skipped > 0 && <p className="text-xs text-muted-foreground">{skipped} later “already done, skipped” lines are left out.</p>}
+      {events.length === 0 ? <p className="text-sm text-muted-foreground">No events were logged for this question.</p> : (
         <Table label="Events" head={["step", "what", "seconds", "count", "LLM calls", "from cache", "more"]}>
           {events.map((e, i) => {
             const d = e.data ?? {}
@@ -371,104 +378,31 @@ function EventsStep({ events, n = 6 }: { events: RunEvent[]; n?: number }) {
   )
 }
 
-// ---------------------------------------------------------------- 8 graph
-/** Closed at first: the graph is fetched and drawn only when opened (Cytoscape needs a visible box). */
-function GraphStep({ runId, qid, open }: { runId: string; qid: string; open: Open }) {
-  const [shown, setShown] = useState(false)
-  return (
-    <details className="rounded-md border" aria-label="Step 8: Graph" onToggle={(e) => setShown(e.currentTarget.open)}>
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 p-3">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">8</span>
-        <h3 className="font-semibold">Graph: the answer inside the seed</h3>
-        <span className="text-xs text-muted-foreground">visual only, no score; click to open</span>
-      </summary>
-      {shown && <div className="border-t p-3"><QuestionGraph runId={runId} qid={qid} open={open} /></div>}
-    </details>
-  )
-}
-
-// ---------------------------------------------------------------- why (error analysis)
-function WhyFact({ f, n, total, open }: { f: ExplainFact; n: number; total: number; open: Open }) {
-  return (
-    <li className="space-y-1 rounded-md border p-2 text-sm">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <span className="font-medium">Fact {n} of {total}</span>
-        <span className="font-mono text-xs">{f.id} in {f.paper}</span>
-        <Badge variant="outline" className={f.right ? SCREEN.yes : SCREEN.no}>{f.right ? "right" : `wrong, lost at ${f.lost_at}`}</Badge>
-      </div>
-      <p><span className="text-muted-foreground">Truth:</span> {f.truth}</p>
-      <p><span className="text-muted-foreground">Why:</span> {f.why}</p>
-      <p className="text-muted-foreground">{f.find}</p>
-      {f.passage && (
-        <button type="button" className="w-full rounded bg-muted/40 p-1 text-left font-mono text-xs hover:bg-muted" title="Open the paper here"
-          onClick={() => open({ paper: f.paper, start: f.passage!.start, end: f.passage!.end, label: `Find passage for ${f.id}` })}>
-          “{f.passage.text}”
-        </button>
-      )}
-      {!f.passage && f.in_paper && <p className="font-mono text-xs">The fact is here in the paper: “{f.in_paper}”</p>}
-      {f.rows.map((r) => (
-        <div key={r.index} className="space-y-0.5 border-l-2 pl-2">
-          <div>Extract row {r.index}: {r.row} <span className="text-xs text-muted-foreground">({r.quote_ok ? "quote checked" : "quote not checked"})</span></div>
-          <div className="text-xs text-muted-foreground">quote: “{r.quote}”</div>
-          {(r.problems ?? []).map((p) => <div key={p} className="text-xs text-destructive">problem: {p}</div>)}
-          <div className="text-xs">{(r.used_by_answer?.length ?? 0) > 0
-            ? `Answer used row ${r.index} as: ${r.used_by_answer!.join("; ")}` : `Answer did not use row ${r.index}.`}</div>
-        </div>
-      ))}
-      {f.rows.length === 0 && !["L0", "find"].includes(f.blame) && (
-        <p className="text-xs text-muted-foreground">Extract made no row with the true value at this place.
-          {(f.near_rows ?? []).map((r) => ` Row ${r.index} read here instead: ${r.row}.`).join("")}</p>
-      )}
-    </li>
-  )
-}
-
-function WhyBox({ runId, qid, open, onClose }: { runId: string; qid: string; open: Open; onClose: () => void }) {
-  const why = useExplain(runId, qid)
-  const d = why.data
-  return (
-    <section aria-label={`Why: ${qid}`} className="space-y-2 rounded-md border border-primary/50 bg-primary/5 p-3">
-      <div className="flex items-center gap-2">
-        <h3 className="font-semibold">Why is {qid} right or wrong?</h3>
-        <button type="button" className="ml-auto text-xs underline" onClick={onClose}>close</button>
-      </div>
-      {why.isPending && <CardsSkeleton count={1} />}
-      {why.isError && <ErrorState error={why.error} title="Could not explain this question" />}
-      {d && <>
-        {!d.scored && <p className="text-sm text-muted-foreground">This question has no score in eval.json yet.</p>}
-        {d.score !== null && d.score !== undefined && (
-          <p className="text-sm">Score {d.score} of 1{d.exact ? " (exact)" : ""}. {d.right} of {d.facts.length} true facts shown right.</p>
-        )}
-        {d.not_reported && <p className="text-sm">{d.not_reported.why}
-          {d.not_reported.rows.map((r) => ` The value came from Extract row ${r.index}: ${r.row} (quote: “${r.quote}”).`).join("")}</p>}
-        {d.note && <p className="text-xs text-muted-foreground">Note: {d.note}</p>}
-        <ol className="space-y-2">
-          {d.facts.map((f, i) => <WhyFact key={f.id} f={f} n={i + 1} total={d.facts.length} open={open} />)}
-        </ol>
-        {(d.spec_mismatches?.length ?? 0) > 0 && (
-          <div className="text-xs text-muted-foreground">How Spec read the question differs from the true intent:
-            <ul className="list-disc pl-5">{d.spec_mismatches!.map((m) => <li key={m}>{m}</li>)}</ul></div>
-        )}
-      </>}
-    </section>
-  )
-}
-
 // ---------------------------------------------------------------- the pane
-function QuestionView({ run, qid, domain, open, why, onCloseWhy }: { run: RunDetail; qid: string; domain: string
-  open: Open; why: boolean; onCloseWhy: () => void }) {
-  const item = run.questions[qid] ?? { spec: null, answer: null, find: [], rows: [] }
+/** One question's steps. `score`, when given, replaces the score step's content (the Ask pane shows its own score). */
+export function QuestionView({ run, qid, domain, open, score: scoreSlot }: { run: RunDetail; qid: string
+  domain: string; open: Open; score?: { status: string; body: ReactNode } }) {
+  const item: RunDetail["questions"][string] = run.questions[qid] ?? { spec: null, answer: null, find: [], rows: [] }
   const spec = ok<Spec>(item.spec)
   const ans = ok<Answer>(item.answer)
   const ev = ok(run.eval)
   const score = ev?.questions?.[qid]
-  const scoreStep = (n: number) => (
-    <Step n={n} title="Score against the true answer" status={score ? (score.l3_text
-      ? `L3 text ${score.l3_text.score ?? 0}` : `L3 ${score.l3?.score ?? 0}`) : "no score"}>
-      {score ? <><QuestionScores q={score} /><FactTable q={score} /></>
-        : <p className="text-sm text-muted-foreground">
+  const scoreStep = (n: number) => scoreSlot ? (
+    <Step n={n} title="Score against the true answer" status={scoreSlot.status}>{scoreSlot.body}</Step>
+  ) : (
+    <Step n={n} title="Score against the true answer" status={score ? (score.l3
+      ? (score.l3_text ? `L3 text ${score.l3_text.score ?? 0}` : `L3 ${score.l3.score ?? 0}`)
+      : `${MARK_WORD[markOf(score).mark]}, answer score ${score.l3_text?.score ?? "none"}`) : "no score"}>
+      {score ? <>
+        <QuestionScores q={score} />
+        {score.facts.length > 0 ? <FactTable q={score} /> : <TargetTable q={score} />}
+        {score.facts.length === 0 && !score.targets?.length && score.answerable === false &&
+          <p className="text-sm text-muted-foreground">The papers do not hold an answer to this question: the right reply
+            is “not reported”.</p>}
+      </> : <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
           {run.eval && isBroken(run.eval) ? `eval.json could not be read: ${run.eval._error}`
-            : run.eval ? "This question is not scored in eval.json." : "This run has no eval.json yet."}</p>}
+            : run.eval ? "This question has no score yet." : "This run has no score yet."}{" "}
+          {!(run.eval && isBroken(run.eval)) && <>Make one with <code>evqa eval runs/evqa/{run.run_id} --text</code>.</>}</p>}
     </Step>
   )
   if (isBaseline(run.config.system)) return (
@@ -480,87 +414,154 @@ function QuestionView({ run, qid, domain, open, why, onCloseWhy }: { run: RunDet
       <TextAnswerStep n={3} ta={ok<TextAnswer>(item.answer_text)} domain={domain} open={open}
         broken={isBroken(item.answer_text) ? item.answer_text._error : null} />
       <ClaimsStep n={4} tc={ok<TextClaims>(item.claims)} broken={isBroken(item.claims) ? item.claims._error : null} />
-      <EventsStep n={5} events={(run.events ?? []).filter((e) => e.qid === qid)} />
+      <EventsStep n={5} events={item.events ?? (run.events ?? []).filter((e) => e.qid === qid)} />
       {scoreStep(6)}
     </div>
   )
   return (
     <div className="min-w-0 space-y-3">
-      {why && <WhyBox runId={run.run_id} qid={qid} open={open} onClose={onCloseWhy} />}
       <QuestionStep domain={domain} qid={qid} spec={spec} />
       <SpecStep spec={spec} broken={isBroken(item.spec) ? item.spec._error : null} />
       <FindStep hits={item.find ?? []} closedBook={!!run.config.closed_book} open={open} />
       <ExtractStep rows={item.rows ?? []} open={open} />
       <AnswerStep ans={ans} broken={isBroken(item.answer) ? item.answer._error : null} />
-      <EventsStep events={(run.events ?? []).filter((e) => e.qid === qid)} />
+      <EventsStep events={item.events ?? (run.events ?? []).filter((e) => e.qid === qid)} />
       {scoreStep(7)}
-      <GraphStep key={`${run.run_id}/${qid}`} runId={run.run_id} qid={qid} open={open} />
     </div>
   )
 }
+
+/** One run in the list: its name in plain words, its score, and (benchmark runs) how the system works. */
+function RunButton({ r, on, onPick }: { r: RunItem; on: boolean; onPick: () => void }) {
+  const bench = r.kind === "bench"
+  return (
+    <button type="button" onClick={onPick} aria-current={on ? "true" : undefined}
+      className={cn("min-h-11 w-full space-y-1 rounded-md border p-2 text-left text-sm",
+        on ? "border-primary bg-primary/5" : "hover:bg-muted")}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-medium">{r.kind ? runTitle(r) : r.name ?? "(no name)"}</span>
+        {!bench && isBaseline(r.system) && <Badge variant="outline">{r.system}</Badge>}
+        {!bench && r.closed_book && <Badge variant="outline">closed book</Badge>}
+        {typeof r.score === "number" ? <Badge variant="secondary">score {percent(r.score)}</Badge>
+          : r.has_eval ? <Badge variant="secondary">scored</Badge> : <Badge variant="outline">no score yet</Badge>}
+      </div>
+      {bench && r.label && SYSTEMS[r.label] && <div className="text-xs text-muted-foreground">{SYSTEMS[r.label]}</div>}
+      <div className="break-all font-mono text-xs text-muted-foreground">{r.run_id}</div>
+      {!bench && r.kind !== "ask" && <div className="text-xs text-muted-foreground">{new Date(r.mtime * 1000).toLocaleString()}</div>}
+    </button>
+  )
+}
+
+const SHOW: { id: Mark | ""; label: string }[] = [{ id: "", label: "all" }, { id: "wrong", label: "wrong" },
+  { id: "partly", label: "partly right" }, { id: "right", label: "right" }]
 
 export function RunPane({ domain, runId, qid, onPick }: { domain: string; runId: string; qid: string
   onPick: (runId: string, qid: string) => void }) {
   const runs = useRuns()
   const list = runs.data ?? []
-  const current = runId && list.some((r) => r.run_id === runId) ? runId : list[0]?.run_id ?? ""
+  const [everyDomain, setEveryDomain] = useState(false)
+  const current = defaultRun(list, everyDomain ? "" : domain, runId)
   const run = useRun(current)
   const [span, setSpan] = useState<PaperSpan | null>(null)
-  const [why, setWhy] = useState("")
+  const [show, setShow] = useState<Mark | "">("")
   if (runs.isPending) return <CardsSkeleton count={2} />
   if (runs.isError) return <ErrorState error={runs.error} />
-  if (list.length === 0) return <p className="text-sm">No runs yet: start one with <code>evqa run</code>.</p>
+  if (list.length === 0) return <p className="rounded-md border border-dashed p-3 text-sm">No runs yet. A run appears here
+    after <code>evqa run</code>, or after you ask a question in the Ask pane.</p>
+  const groups = groupRuns(list, everyDomain ? "" : domain)
+  const count = groups.bench.length + groups.ask.length + groups.other.length
+  const item = list.find((r) => r.run_id === current)
+  const elsewhere = !!item && !everyDomain && !!domain && item.domain !== domain
   const cfg = run.data?.config ?? {}
-  const qids = run.data ? [...new Set([...Object.keys(run.data.questions),
+  const ev = ok(run.data?.eval)
+  const qids = run.data ? [...new Set([...Object.keys(run.data.questions), ...Object.keys(ev?.questions ?? {}),
     ...((Array.isArray(cfg.questions) ? cfg.questions : []) as string[])])].sort() : []
   const q = qid && qids.includes(qid) ? qid : qids[0] ?? ""
   const runDomain = typeof cfg.domain === "string" && cfg.domain ? cfg.domain : domain
+  const scored = qids.some((x) => markOf(ev?.questions?.[x]).mark !== "none")
+  const shown = qids.filter((x) => !show || markOf(ev?.questions?.[x]).mark === show)
+  const section = (title: string, items: RunItem[]) => items.length > 0 && (
+    <div className="space-y-2">
+      <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">{title} ({items.length})</h3>
+      {items.map((r) => <RunButton key={r.run_id} r={r} on={r.run_id === current} onPick={() => onPick(r.run_id, "")} />)}
+    </div>
+  )
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,300px)_1fr]">
       <div className="space-y-4">
-        <div className="space-y-2">
-          <h2 className="text-base font-semibold">Runs ({list.length}), newest first</h2>
-          {list.map((r) => (
-            <button key={r.run_id} type="button" onClick={() => onPick(r.run_id, "")}
-              className={cn("min-h-11 w-full space-y-1 rounded-md border p-2 text-left text-sm",
-                r.run_id === current ? "border-primary bg-primary/5" : "hover:bg-muted")}>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-medium">{r.name ?? "(no config)"}</span>
-                {isBaseline(r.system) && <Badge variant="outline">{r.system}</Badge>}
-                {r.closed_book && <Badge variant="outline">closed book</Badge>}
-                {r.has_eval ? <Badge variant="secondary">scored</Badge> : <Badge variant="outline">not scored</Badge>}
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-baseline gap-2">
+            <h2 className="text-base font-semibold">Runs{everyDomain || !domain ? "" : <> for <span className="font-mono">{domain}</span></>} ({count})</h2>
+            {domain && <button type="button" className="text-xs underline" onClick={() => setEveryDomain(!everyDomain)}>
+              {everyDomain ? `only ${domain}` : `show all domains (${list.length})`}</button>}
+          </div>
+          {elsewhere && item && <>
+            <p className="text-xs text-muted-foreground">Open now: a run from <span className="font-mono">{item.domain ?? "another domain"}</span>.</p>
+            <RunButton r={item} on onPick={() => onPick(item.run_id, "")} />
+          </>}
+          {count === 0 && <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">
+            No runs for {domain} yet. Show all domains to see older runs.</p>}
+          {section("Benchmark runs, by system", groups.bench)}
+          {section("Other runs, newest first", groups.other)}
+          {groups.ask.length > 0 && (
+            <details open={groups.ask.some((r) => r.run_id === current) || groups.bench.length + groups.other.length === 0}>
+              <summary className="min-h-9 cursor-pointer text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Questions asked in the Ask pane ({groups.ask.length})</summary>
+              <div className="mt-2 space-y-2">
+                {groups.ask.map((r) => <RunButton key={r.run_id} r={r} on={r.run_id === current} onPick={() => onPick(r.run_id, "")} />)}
               </div>
-              <div className="font-mono text-xs text-muted-foreground">{r.run_id}</div>
-              <div className="text-xs text-muted-foreground">{new Date(r.mtime * 1000).toLocaleString()}</div>
-            </button>
-          ))}
+            </details>
+          )}
         </div>
         {run.data && (
           <div className="space-y-2">
-            <h2 className="text-base font-semibold">Questions ({qids.length})</h2>
-            {qids.map((x) => (
-              <div key={x} className="flex items-stretch gap-1">
-                <button type="button" onClick={() => onPick(current, x)}
-                  className={cn("min-h-11 min-w-0 flex-1 rounded-md border p-2 text-left font-mono text-sm",
-                    x === q ? "border-primary bg-primary/5" : "hover:bg-muted")}>
-                  {x}{!run.data.questions[x] && <span className="ml-2 font-sans text-xs text-muted-foreground">not started</span>}
-                </button>
-                {run.data.questions[x] && !isBaseline(cfg.system) && (
-                  <button type="button" aria-label={`Why: ${x}`} title="Why is this answer right or wrong?"
-                    onClick={() => { onPick(current, x); setWhy(`${current}/${x}`) }}
-                    className="min-h-11 rounded-md border px-2 text-xs underline hover:bg-muted">why</button>
-                )}
+            <h2 className="text-base font-semibold">Questions of this run ({show ? `${shown.length} of ${qids.length}` : qids.length})</h2>
+            {scored && (
+              <div className="flex flex-wrap gap-1 text-xs" role="group" aria-label="Show questions">
+                {SHOW.map((o) => (
+                  <button key={o.id || "all"} type="button" aria-pressed={show === o.id} onClick={() => setShow(o.id)}
+                    className={cn("min-h-9 rounded-md border px-2", show === o.id ? "border-primary bg-primary/10 font-semibold" : "hover:bg-muted")}>
+                    {o.label} ({o.id ? qids.filter((x) => markOf(ev?.questions?.[x]).mark === o.id).length : qids.length})
+                  </button>
+                ))}
               </div>
-            ))}
+            )}
+            {shown.length === 0 && <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">No question here.</p>}
+            {shown.map((x) => {
+              const s = ev?.questions?.[x]
+              const { mark, score } = markOf(s)
+              const text = s?.question ?? ok<Spec>(run.data.questions[x]?.spec)?.question
+              return (
+                <div key={x}>
+                  <button type="button" onClick={() => onPick(current, x)} aria-current={x === q ? "true" : undefined}
+                    className={cn("min-h-11 w-full min-w-0 space-y-0.5 rounded-md border p-2 text-left text-sm",
+                      x === q ? "border-primary bg-primary/5" : "hover:bg-muted")}>
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono">{x}</span>
+                      {s?.type && <Badge variant="secondary">{s.type}</Badge>}
+                      {mark !== "none" && <span className={cn("rounded border px-1.5 py-0.5 text-xs", MARK_CLASS[mark])}>
+                        {MARK_WORD[mark]}{mark === "partly" && score !== null ? ` ${score.toFixed(2)}` : ""}</span>}
+                      {!run.data.questions[x] && mark === "none" && <span className="font-sans text-xs text-muted-foreground">not started</span>}
+                    </span>
+                    {text && <span className="line-clamp-2 block text-xs text-muted-foreground">{text}</span>}
+                  </button>
+                </div>
+              )
+            })}
           </div>
         )}
       </div>
       <div className="min-w-0">
-        {run.isPending && <CardsSkeleton count={2} />}
+        {run.isPending && current && <CardsSkeleton count={2} />}
         {run.isError && <ErrorState error={run.error} />}
-        {run.data && !q && <p className="text-sm text-muted-foreground">This run has no questions yet.</p>}
-        {run.data && q && <QuestionView run={run.data} qid={q} domain={runDomain} open={setSpan}
-          why={why === `${current}/${q}`} onCloseWhy={() => setWhy("")} />}
+        {run.data && !q && <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">This run has no questions yet.</p>}
+        {run.data && q && <>
+          {item && <p className="mb-3 text-sm text-muted-foreground">
+            <span className="font-medium text-foreground">{item.kind ? runTitle(item) : item.name ?? item.run_id}</span>
+            {" · "}<span className="font-mono">{runDomain}</span>{" · "}question <span className="font-mono">{q}</span>
+            {typeof item.score === "number" && <> · whole run: score {percent(item.score)}</>}</p>}
+          <QuestionView run={run.data} qid={q} domain={runDomain} open={setSpan} />
+        </>}
       </div>
       <PaperDrawer domain={runDomain} span={span} onClose={() => setSpan(null)} />
     </div>

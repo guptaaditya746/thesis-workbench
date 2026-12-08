@@ -1,6 +1,6 @@
 /**
- * Routes. The app opens on the Workbench (`/` leads to `/workbench`). Pages load lazily, so the graphs
- * (Cytoscape) and the charts (recharts) stay out of the first bundle until needed.
+ * Routes. The app opens on the Workbench (`/` leads to `/workbench`). Pages load lazily, so the charts (recharts)
+ * stay out of the first bundle until needed.
  */
 import { lazy } from "react"
 import { Navigate, type RouteObject } from "react-router"

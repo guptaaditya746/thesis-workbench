@@ -1,17 +1,12 @@
-/** The Workbench run and evaluation panes render a fixture run: the seven steps, the paper drawer, the scores. */
+/** The Workbench run and evaluation panes render a fixture run: the seven steps, the paper drawer, the scores.
+ * MSW fails any request without a handler (src/test/hooks.ts), so a call to a removed endpoint shows up here. */
 import { fireEvent, screen, within } from "@testing-library/react"
 import { http, HttpResponse } from "msw"
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, it } from "vitest"
 
 import { routes } from "@/app/routes"
 import { server } from "@/mocks/node"
 import { renderRoutes } from "@/test/render"
-
-vi.mock("cytoscape", () => {
-  const empty = { empty: () => true, removeClass: () => empty, addClass: () => empty, not: () => empty }
-  const cy = () => ({ on: () => {}, destroy: () => {}, elements: () => empty, getElementById: () => empty })
-  return { default: Object.assign(cy, { use: () => {} }) }
-})
 
 const T = { timeout: 15_000 }
 const FIRST = { timeout: 40_000 }   // the first render loads the lazy route
@@ -44,7 +39,7 @@ const evalOf = (run_id: string, name: string, closed: boolean, b1: string) => ({
     blame: { L0: 0, find: 0, extract: 1, answer: 0, none: 1 },
     not_reported: { questions: 1, accuracy: 0, hallucination: 1, near_miss_trap: 1, near_miss_questions: 1 },
     per_type: { lookup: { questions: 1, l3: 0.67, exact: 0 }, near_miss: { questions: 1, l3: 0, exact: 0, hallucination: 1 } } } })
-const run = { run_id: "slice1-aaa", config: { name: "slice1", domain: "medical", closed_book: false, questions: ["Q-med-01", "Q-med-02"] },
+const run = { run_id: "slice1-aaa", config: { name: "slice1", domain: "webis", split: "practice", closed_book: false, questions: ["Q-med-01", "Q-med-02"] },
   questions: { "Q-med-01": { spec, find: [hit], rows: [row({}), row({ subject: "veloranide", dropped: "other subject" })], answer } },
   events: [{ ts: 1, qid: "Q-med-01", step: "spec", kind: "end", data: { seconds: 0.2, count: 1, llm: { requests: 6, cache_hits: 2 } } },
     { ts: 2, qid: "Q-med-02", step: "spec", kind: "end", data: { llm: { requests: 99 } } }],
@@ -57,7 +52,7 @@ const bfact = { ...fact("R-med-01-02", "none", false), l2: null }
 const bscore = { qid: "Q-med-01", type: "lookup", missing_files: [], facts: [bfact], l0: 1, l1: 1, l1_paper: 1,
   l2: { recall: null, precision: null }, l3: { score: null, exact: false }, advisor: { score: null, checks: 0, mismatches: ["n/a: baseline run"] },
   l3_text: { score: 0.75, exact: false, claims: 1 }, blame: { L0: 0, find: 0, extract: 0, answer: 0, none: 1, unscored: 0 } }
-const baseline = { run_id: "practice-pqa-rag-ddd", config: { name: "practice-pqa-rag", domain: "medical", system: "paperqa2-rag",
+const baseline = { run_id: "practice-pqa-rag-ddd", config: { name: "practice-pqa-rag", domain: "webis", system: "paperqa2-rag",
   questions: ["Q-med-01"] }, events: [],
   questions: { "Q-med-01": { spec: null, answer: null, rows: [], find: [{ ...hit, sources: ["paperqa2"] }],
     answer_text: { qid: "Q-med-01", system: "paperqa2-rag", text: "At week 24, brenoxalin 20 mg lowered HbA1c by 0.57 pp (P-med-01).",
@@ -71,35 +66,20 @@ const baseline = { run_id: "practice-pqa-rag-ddd", config: { name: "practice-pqa
       advisor: null, l3_text: 0.75, l3_text_exact: 0, blame: { L0: 0, find: 0, extract: 0, answer: 0, none: 1, unscored: 0 },
       per_type: { lookup: { questions: 1, l3: null, exact: 0, l3_text: 0.75 } } } } }
 
-const why = { run_id: "slice1-aaa", qid: "Q-med-01", question: spec.question, type: "lookup", scored: true, score: 0.67,
-  exact: false, right: 1, spec_mismatches: ["fixed dose"], facts: [
-    { id: "R-med-01-02", paper: "P-med-01", truth: "brenoxalin 20 mg, week 24: -0.57 pp", right: true, blame: "none", lost_at: "",
-      why: "Right: the answer shows this fact with the right value.", find: "Find kept this part of P-med-01 (Results).",
-      passage: { start: qs, end: qs + quote.length, section: "Results", text: quote }, rows: [{ index: 0,
-        row: "brenoxalin, 20 mg, 24 wk: -0.57 pp", quote, quote_ok: true, problems: [], used_by_answer: ["[time_point = 24 wk] -0.57 pp"] }] },
-    { id: "R-med-01-03", paper: "P-med-01", truth: "brenoxalin 20 mg, week 12: -0.40 pp", right: false, blame: "extract",
-      lost_at: "Extract", why: "Find kept the right part of the paper, but Extract made no row with this value from it.",
-      find: "Find kept this part of P-med-01 (Results).", passage: null, rows: [] }] }
-
 function mockApi() {
   server.use(
-    http.get("/api/evqa/dataset", () => HttpResponse.json(["medical"])),
-    http.get("/api/evqa/dataset/medical", () => HttpResponse.json({ domain: "medical", papers: [], rows: [], check: null })),
-    http.get("/api/evqa/files", () => HttpResponse.json([])),
     http.get("/api/evqa/runs", () => HttpResponse.json([
-      { run_id: "slice1-aaa", name: "slice1", domain: "medical", closed_book: false, mtime: 2, has_eval: true },
-      { run_id: "closed-bbb", name: "closed", domain: "medical", closed_book: true, mtime: 1, has_eval: true },
-      { run_id: "practice-pqa-rag-ddd", name: "practice-pqa-rag", domain: "medical", system: "paperqa2-rag", closed_book: false,
+      { run_id: "slice1-aaa", name: "slice1", domain: "webis", closed_book: false, mtime: 2, has_eval: true },
+      { run_id: "closed-bbb", name: "closed", domain: "webis", closed_book: true, mtime: 1, has_eval: true },
+      { run_id: "practice-pqa-rag-ddd", name: "practice-pqa-rag", domain: "webis", system: "paperqa2-rag", closed_book: false,
         mtime: -1, has_eval: true }])),
     http.get("/api/evqa/runs/practice-pqa-rag-ddd", () => HttpResponse.json(baseline)),
     http.get("/api/evqa/runs/slice1-aaa", () => HttpResponse.json(run)),
     http.get("/api/evqa/runs/closed-bbb", () => HttpResponse.json(closed)),
-    http.get("/api/evqa/questions/medical/:qid", () => HttpResponse.json({ qid: "Q-med-01", question: spec.question,
-      intent_card: [{ point: "time_point", label: "Time point", ask: "Which time?", answer: "Every time point." }] })),
-    http.get("/api/evqa/runs/slice1-aaa/explain/Q-med-01", () => HttpResponse.json(why)),
-    http.get("/api/evqa/papers/medical/P-med-01", () => HttpResponse.json({ id: "P-med-01", title: "Brenoxalin trial",
-      split: "test", role: "hub", folder: "x", briefs: {}, paper: PAPER, l0: null })),
-    http.get("/api/evqa/review/tasks", () => HttpResponse.json([])),     // review.test.tsx covers the queue
+    http.get("/api/evqa/ask/questions/webis", () => HttpResponse.json([{ qid: "Q-med-01", question: spec.question,
+      split: "practice", has_gold: true, intent_card: [{ point: "time_point", answer: "Every time point." }] }])),
+    http.get("/api/evqa/papers/webis/P-med-01", () => HttpResponse.json({ id: "P-med-01", title: "Brenoxalin trial",
+      text: PAPER })),
   )
 }
 
@@ -107,7 +87,7 @@ describe("workbench run and evaluation panes", () => {
   it("shows the seven steps of a question and opens the paper at a quote", async () => {
     mockApi()
     renderRoutes(routes, "/workbench")
-    fireEvent.click(await screen.findByRole("tab", { name: "2 · Run" }, FIRST))
+    fireEvent.click(await screen.findByRole("tab", { name: "Run" }, FIRST))
     expect(await screen.findByText("Every time point.", undefined, T)).toBeInTheDocument()
     expect(screen.getByText("closed book")).toBeInTheDocument()
     expect(screen.getByText("not known")).toBeInTheDocument()
@@ -128,7 +108,7 @@ describe("workbench run and evaluation panes", () => {
   it("shows totals, blame and facts, compares two runs, and jumps to the run pane", async () => {
     mockApi()
     renderRoutes(routes, "/workbench")
-    fireEvent.click(await screen.findByRole("tab", { name: "3 · Evaluation" }, FIRST))
+    fireEvent.click(await screen.findByRole("tab", { name: "Evaluation" }, FIRST))
     const totals = await screen.findByRole("table", { name: "Totals" }, T)
     expect(within(totals).getByText("L2 read (recall)")).toBeInTheDocument()
     expect(screen.getByRole("figure", { name: "Facts lost per step" })).toBeInTheDocument()
@@ -149,30 +129,13 @@ describe("workbench run and evaluation panes", () => {
 
     fireEvent.click(within(facts).getByRole("button", { name: "R-med-01-03" }))
     expect(await screen.findByText("Every time point.", undefined, T)).toBeInTheDocument()
-    expect(screen.getByRole("tab", { name: "2 · Run" })).toHaveAttribute("aria-selected", "true")
-  }, 60_000)
-
-  it("shows why each true fact of a question is right or wrong behind the 'why' link", async () => {
-    mockApi()
-    renderRoutes(routes, "/workbench")
-    fireEvent.click(await screen.findByRole("tab", { name: "2 · Run" }, FIRST))
-    expect(await screen.findByText("Every time point.", undefined, T)).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Why: Q-med-02" })).not.toBeInTheDocument()   // not started: no why
-    fireEvent.click(screen.getByRole("button", { name: "Why: Q-med-01" }))
-    const box = await screen.findByRole("region", { name: "Why: Q-med-01" }, T)
-    expect(await within(box).findByText("wrong, lost at Extract", undefined, T)).toBeInTheDocument()
-    expect(within(box).getByText("right")).toBeInTheDocument()
-    expect(within(box).getByText(/Extract made no row with this value/)).toBeInTheDocument()
-    expect(within(box).getByText("Answer used row 0 as: [time_point = 24 wk] -0.57 pp")).toBeInTheDocument()
-    expect(within(box).getByText(/1 of 2 true facts shown right/)).toBeInTheDocument()
-    fireEvent.click(within(box).getByRole("button", { name: "close" }))
-    expect(screen.queryByRole("region", { name: "Why: Q-med-01" })).not.toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "Run" })).toHaveAttribute("aria-selected", "true")
   }, 60_000)
 
   it("shows a baseline run as question, what it read, answer text and claims", async () => {
     mockApi()
     renderRoutes(routes, "/workbench")
-    fireEvent.click(await screen.findByRole("tab", { name: "2 · Run" }, FIRST))
+    fireEvent.click(await screen.findByRole("tab", { name: "Run" }, FIRST))
     expect(await screen.findByText("Every time point.", undefined, T)).toBeInTheDocument()
     fireEvent.click(screen.getByText("practice-pqa-rag-ddd"))
     expect(await screen.findByText(/lowered HbA1c by 0.57 pp \(P-med-01\)/, undefined, T)).toBeInTheDocument()
@@ -181,22 +144,126 @@ describe("workbench run and evaluation panes", () => {
     expect(within(screen.getByRole("table", { name: "Claims" })).getByText("lowered by 0.57 pp")).toBeInTheDocument()
     expect(screen.getByText(/no number in the quote/)).toBeInTheDocument()
     expect(screen.getByText("1000 tokens · 4.2 s")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Why: Q-med-01" })).not.toBeInTheDocument()   // 409 for baselines
     const facts = screen.getByRole("table", { name: "True facts of Q-med-01" })
     expect(within(facts).getByLabelText("L2: does not apply")).toBeInTheDocument()
+    // a cited paper opens whole, with nothing marked and no warning
+    fireEvent.click(screen.getByTitle("Open P-med-01 (webis)"))
+    const article = await screen.findByRole("article", { name: "Paper P-med-01" }, T)
+    expect(within(article).getByRole("heading", { name: "Brenoxalin trial" })).toBeInTheDocument()
+    expect(article.querySelectorAll("mark")).toHaveLength(0)
+    expect(screen.queryByText(/The place in the paper is not known/)).not.toBeInTheDocument()
   }, 60_000)
 
   it("scores a baseline run on L3 text, with the structured scores shown as —", async () => {
     mockApi()
     renderRoutes(routes, "/workbench")
-    fireEvent.click(await screen.findByRole("tab", { name: "3 · Evaluation" }, FIRST))
+    fireEvent.click(await screen.findByRole("tab", { name: "Evaluation" }, FIRST))
     await screen.findByRole("table", { name: "Totals" }, T)
     fireEvent.change(screen.getByLabelText("Compare with"), { target: { value: "practice-pqa-rag-ddd" } })
     const totals = screen.getByRole("table", { name: "Totals" })
     expect(await within(totals).findByText("paperqa2-rag", undefined, T)).toBeInTheDocument()
-    const textRow = within(totals).getByText("L3 text").closest("tr")!
+    const textRow = within(totals).getByText("Answer score (L3 text)").closest("tr")!
     expect(within(textRow).getByText("0.75")).toBeInTheDocument()
     const l3Row = within(totals).getByText("L3 answer").closest("tr")!
     expect(within(l3Row).getByText("—")).toBeInTheDocument()
+  }, 60_000)
+})
+
+// ---- a benchmark domain: runs scored on the answer text only (eval.json totals + eval_text.json per question)
+const tq = (qid: string, type: string, score: number, exact: boolean, targets: object[], more: object = {}) => ({
+  qid, type, answerable: true, facts: [], question: `Question text of ${qid}?`,
+  l3_text: { score, exact, claims: 2, recall: score, precision: score }, targets, ...more })
+const benchEval = (run_id: string, score: number) => ({ run_id, domain: "webis", system: "evqa", text_only: true,
+  totals: { l3_text: score, l3_text_exact: 1, questions: 3, text_not_reported: { questions: 1, accuracy: 1, hallucination: 0 },
+    per_type: { lookup: { questions: 1, l3_text: 1, exact: 1 }, best: { questions: 1, l3_text: 0, exact: 0 },
+      absent: { questions: 1, l3_text: 1, exact: 1 } } },
+  questions: {
+    "Q-benchl-01": tq("Q-benchl-01", "lookup", 1, true, [{ id: "R-law-10-18", truth: "94 EUR thousand", found: true }]),
+    "Q-benchl-11": tq("Q-benchl-11", "best", 0, false, [{ id: "R-law-31-06", truth: "Zothopar v. Bramotrer: 22 pages", found: false }]),
+    "Q-benchl-29": tq("Q-benchl-29", "absent", 1, true, [], { answerable: false }) } })
+const benchRun = { run_id: "bench4h-law-ours-aaa", config: { name: "bench4h-law-ours", domain: "webis", split: "test", mode: "benchmark" },
+  questions: { "Q-benchl-01": { spec: { ...spec, qid: "Q-benchl-01" }, find: [], rows: [], answer: null,
+    events: [{ ts: 1, qid: "Q-benchl-01", step: "spec", kind: "end", data: { llm: { requests: 8, cache_hits: 5 } } },
+      { ts: 2, qid: "Q-benchl-01", step: "spec", kind: "info", data: { skipped: true, file: "spec.json" } }] },
+    "Q-benchl-11": { spec: null, find: [], rows: [], answer: null, events: [] },
+    "Q-benchl-29": { spec: null, find: [], rows: [], answer: null, events: [] } },
+  events: [], eval: benchEval("bench4h-law-ours-aaa", 0.34) }
+const benchRuns = [
+  { run_id: "ask-webis-1-zzz", name: "ask-webis-1", domain: "webis", split: "test", system: "evqa", label: "ours",
+    kind: "ask", closed_book: false, mtime: 99, has_eval: false, score: null },
+  { run_id: "bench4h-law-pqa-rag-bbb", name: "bench4h-law-pqa-rag", domain: "webis", split: "test", system: "paperqa2-rag",
+    label: "pqa-rag", kind: "bench", closed_book: false, mtime: 50, has_eval: true, score: 0.32 },
+  { run_id: "bench4h-law-ours-aaa", name: "bench4h-law-ours", domain: "webis", split: "test", system: "evqa", label: "ours",
+    kind: "bench", closed_book: false, mtime: 40, has_eval: true, score: 0.34 },
+  { run_id: "bench4h-llm-ours-ccc", name: "bench4h-llm-ours", domain: "bench_llm", split: "test", system: "evqa", label: "ours",
+    kind: "bench", closed_book: false, mtime: 60, has_eval: true, score: 0.08 }]
+
+function mockBench() {
+  server.use(
+    http.get("/api/evqa/runs", () => HttpResponse.json(benchRuns)),
+    http.get("/api/evqa/runs/bench4h-law-ours-aaa", () => HttpResponse.json(benchRun)),
+    http.get("/api/evqa/runs/bench4h-llm-ours-ccc", () => HttpResponse.json({ ...benchRun, run_id: "bench4h-llm-ours-ccc",
+      config: { ...benchRun.config, domain: "bench_llm" }, eval: null })),
+    http.get("/api/evqa/runs/bench4h-law-pqa-rag-bbb", () => HttpResponse.json({ ...benchRun, run_id: "bench4h-law-pqa-rag-bbb",
+      config: { ...benchRun.config, system: "paperqa2-rag" }, eval: { ...benchEval("bench4h-law-pqa-rag-bbb", 0.32), system: "paperqa2-rag" } })),
+    http.get("/api/evqa/ask/questions/:domain", () => HttpResponse.json([])),
+  )
+}
+
+describe("workbench on a benchmark domain", () => {
+  it("opens the domain's own benchmark run, with a mark per question and the true values", async () => {
+    mockBench()
+    renderRoutes(routes, "/workbench")
+    fireEvent.click(await screen.findByRole("tab", { name: "Run" }, FIRST))
+    // the default is our system's benchmark run of webis: not the newer Ask run, not the bench_llm run
+    const values = await screen.findByRole("table", { name: "True values of Q-benchl-01" }, T)
+    expect(within(values).getByText("94 EUR thousand")).toBeInTheDocument()
+    expect(within(values).getByText("yes")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: /Our system.*score 34%/ })).toHaveAttribute("aria-current", "true")
+    expect(screen.getByRole("button", { name: /PaperQA2 search.*score 32%/ })).toBeInTheDocument()
+    expect(screen.queryByText("bench4h-llm-ours-ccc")).not.toBeInTheDocument()
+    expect(screen.getByText(/right, answer score 1/)).toBeInTheDocument()
+    expect(screen.getByText(/8 LLM calls \(5 from cache\)/)).toBeInTheDocument()        // the question's own events
+    expect(screen.getByText(/1 later “already done, skipped” lines are left out/)).toBeInTheDocument()
+    expect(screen.queryByRole("table", { name: /True facts of/ })).not.toBeInTheDocument()
+
+    const list = screen.getByRole("group", { name: "Show questions" })
+    fireEvent.click(within(list).getByRole("button", { name: "wrong (1)" }))
+    expect(screen.getByRole("button", { name: /Q-benchl-11.*best.*wrong/ })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Q-benchl-29/ })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "show all domains (4)" }))     // older runs of other domains
+    fireEvent.click(await screen.findByText("bench4h-llm-ours-ccc", undefined, T))
+    expect(await screen.findByText(/This question has no score yet|This run has no score yet/, undefined, T)).toBeInTheDocument()
+    expect(screen.getByText(/evqa eval runs\/evqa\/bench4h-llm-ours-ccc --text/)).toBeInTheDocument()
+  }, 60_000)
+
+  it("shows only the scores a text-scored run has, and one row per question", async () => {
+    mockBench()
+    renderRoutes(routes, "/workbench")
+    fireEvent.click(await screen.findByRole("tab", { name: "Evaluation" }, FIRST))
+    const totals = await screen.findByRole("table", { name: "Totals" }, T)
+    expect(within(totals).getByText("Answer score (L3 text)")).toBeInTheDocument()
+    expect(within(totals).getByText("0.34")).toBeInTheDocument()
+    expect(within(totals).getByText("Our system")).toBeInTheDocument()
+    expect(within(totals).getByText("3 · 1")).toBeInTheDocument()                         // questions · fully right
+    expect(within(totals).queryByText("L2 read (recall)")).not.toBeInTheDocument()
+    expect(within(totals).queryByText("—")).not.toBeInTheDocument()
+    expect(screen.queryByRole("figure", { name: "Facts lost per step" })).not.toBeInTheDocument()
+    expect(screen.getByRole("group", { name: "Question map of Our system" })).toHaveTextContent("2 right · 0 partly right · 1 wrong")
+    const types = screen.getByRole("table", { name: "Scores per question type" })
+    expect(within(types).queryByText("L3")).not.toBeInTheDocument()
+    expect(within(types).getByText("1 of 1", { selector: "tr:first-of-type td" })).toBeInTheDocument()
+
+    const rows = screen.getByRole("table", { name: "Score per question" })
+    expect(within(rows).getByText("Question text of Q-benchl-11?")).toBeInTheDocument()
+    expect(within(rows).getByText("said not reported")).toBeInTheDocument()
+    expect(within(rows).getByText("0 of 1")).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("Compare with"), { target: { value: "bench4h-law-pqa-rag-bbb" } })
+    expect(await within(totals).findByText("PaperQA2 search", undefined, T)).toBeInTheDocument()
+    expect(within(rows).getAllByText(/^(right|wrong) [01]\.00$/).length).toBe(3)          // the other run's column
+    fireEvent.click(within(rows).getByRole("button", { name: "Q-benchl-11" }))
+    expect(await screen.findByRole("table", { name: "True values of Q-benchl-11" }, T)).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: "Run" })).toHaveAttribute("aria-selected", "true")
   }, 60_000)
 })

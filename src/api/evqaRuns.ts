@@ -8,8 +8,11 @@ import { useQuery } from "@tanstack/react-query"
 import { getJson } from "./client"
 
 /** system: "evqa" or a baseline (evqa/baselines): "paperqa2-rag", "paperqa2-agent", "long-context". */
+/** label: the short system name (ours, closed-book, pqa-rag, pqa-agent, pqa-agent-fixed,
+ * long-context); kind: bench (a benchmark run), ask (made in the Ask pane) or run; score: the answer score, 0..1. */
 export type RunItem = { run_id: string; name: string | null; domain: string | null; system?: string
-  closed_book: boolean; mtime: number; has_eval: boolean }
+  closed_book: boolean; mtime: number; has_eval: boolean; split?: string | null; label?: string
+  kind?: "bench" | "ask" | "run"; score?: number | null }
 export const isBaseline = (system: unknown): boolean => typeof system === "string" && system !== "" && system !== "evqa"
 
 export type Name = { label: string; synonyms?: string[]; definition?: string; known?: boolean }
@@ -48,7 +51,9 @@ export type TextClaims = { qid: string; text_sha256: string; model: string; clai
   dropped: { claim: TextClaim; why: string }[] }
 export type RunQuestion = { spec: Spec | Broken | null; answer: Answer | Broken | null
   find: (FindHit | Broken)[]; rows: (Row | Broken)[]
-  answer_text?: TextAnswer | Broken | null; claims?: TextClaims | Broken | null }
+  answer_text?: TextAnswer | Broken | null; claims?: TextClaims | Broken | null
+  /** this question's own events (not only the tail of the run's events) */
+  events?: RunEvent[] }
 
 /** unscored: a baseline fact Find found, before `evqa eval --text` says whether the answer states it. */
 export type Blame = "L0" | "find" | "extract" | "answer" | "none" | "unscored"
@@ -57,26 +62,30 @@ export type FactScore = { id: string; paper: string; l0: boolean; l1: boolean; l
 /** null = does not apply (a question the papers cannot answer has no true facts). */
 export type QuestionScore = {
   qid: string; type: string; answerable?: boolean; missing_files?: string[]; facts: FactScore[]
-  l0: number | null; l1: number | null
-  l2: { recall: number | null; precision: number | null; name_ok?: number | null; rows?: number; dropped?: number
+  /** only l3_text and targets are set when the run was scored on its answer text alone (benchmark runs) */
+  question?: string | null
+  targets?: { id: string; truth: string; found: boolean }[]
+  l0?: number | null; l1?: number | null
+  l2?: { recall: number | null; precision: number | null; name_ok?: number | null; rows?: number; dropped?: number
     matched_rows?: number }
-  l3: { recall?: number; precision?: number; exact?: boolean; score: number | null; answer_rows?: number; gold_rows?: number
+  l3?: { recall?: number; precision?: number; exact?: boolean; score: number | null; answer_rows?: number; gold_rows?: number
     groups?: { cells: Record<string, string>; gold_status: string; gold_winner?: string | null; found: boolean
       status?: string; winner?: string | null; ok: boolean }[]
     said_not_reported?: boolean | null; hallucination?: boolean | null; near_miss_trap?: boolean | null }
-  advisor: { score: number | null; checks: number; mismatches: string[] }
+  advisor?: { score: number | null; checks: number; mismatches: string[] }
   /** the answer text, scored the same way for every system (`evqa eval --text`); claims = how many were kept */
-  l3_text?: { score: number | null; exact?: boolean; claims?: number }
-  blame: Record<Blame, number>
+  l3_text?: { score: number | null; exact?: boolean; claims?: number; recall?: number | null; precision?: number | null
+    said_not_reported?: boolean | null; hallucination?: boolean | null; cannot_answer?: boolean | null }
+  blame?: Record<Blame, number>
 }
-export type TypeTotals = { questions: number; l3: number | null; exact: number; advisor?: number | null
+export type TypeTotals = { questions: number; l3?: number | null; exact: number; advisor?: number | null
   l1?: number | null; l2_recall?: number | null; said_not_reported?: number; hallucination?: number | null
   near_miss_trap?: number | null; l3_text?: number | null }
 export type NotReportedTotals = { questions: number; accuracy: number | null; hallucination: number | null
   near_miss_trap: number | null; near_miss_questions?: number }
-export type EvalTotals = { questions: number; answerable?: number; facts: number; l0: number | null
-  l1: number | null; l2_recall: number | null; l2_precision: number | null; l2_name_ok?: number | null
-  l3: number | null; l3_exact?: number; advisor: number | null; blame: Record<Blame, number>
+export type EvalTotals = { questions?: number; answerable?: number; facts?: number; l0?: number | null
+  l1?: number | null; l2_recall?: number | null; l2_precision?: number | null; l2_name_ok?: number | null
+  l3?: number | null; l3_exact?: number; advisor?: number | null; blame?: Record<Blame, number>
   not_reported?: NotReportedTotals; per_type?: Record<string, TypeTotals>
   l1_paper?: number | null; l2_complete?: number | null; l2_complete_upper?: number | null
   l0_missing_facts?: number; counts?: Record<string, unknown>
@@ -85,6 +94,8 @@ export type EvalTotals = { questions: number; answerable?: number; facts: number
 export type RunEval = { run_id: string; domain?: string; config_name?: string; closed_book?: boolean
   system?: string; text_eval?: { version?: string; reader?: string; judge?: string }
   intervals?: Record<string, unknown>
+  /** true when the per-question part was filled from eval_text.json (answer text scores only) */
+  text_only?: boolean
   unknown_questions?: string[]; totals: EvalTotals; questions: Record<string, QuestionScore> }
 
 export type RunDetail = { run_id: string; config: Record<string, unknown>; questions: Record<string, RunQuestion>
@@ -100,37 +111,3 @@ export const useRuns = () => useQuery({ queryKey: key(),
   queryFn: ({ signal }) => getJson<RunItem[]>("/api/evqa/runs", undefined, signal) })
 export const useRun = (runId: string) => useQuery({ queryKey: key(runId), enabled: !!runId,
   queryFn: ({ signal }) => getJson<RunDetail>(`/api/evqa/runs/${runId}`, undefined, signal) })
-
-/** GET /api/evqa/runs/{run_id}/graph/{qid} (backend/evqa/eval/qgraph.py): the question's rows drawn inside its piece
- * of the seed graph, as Cytoscape elements. Status: found (green), missed (red), wrong / extra (orange), context
- * (grey); entity nodes are "gold" when a gold fact uses them, "extra" when only run rows name them. */
-export type GraphStatus = "found" | "missed" | "wrong" | "extra" | "context" | "gold"
-export type GraphKind = "fact" | "row" | "paper" | "drug" | "comparator" | "group" | "dose" | "time" | "measure"
-export type GraphNodeData = { id: string; label: string; kind: GraphKind; status: GraphStatus; parent?: string
-  value?: string; unit?: string; paper?: string; fact?: string | null; row?: number | null; rows?: number[]
-  quote?: string; start?: number; end?: number; span_from?: "row" | "seed"; blame?: Blame; in_answer?: boolean
-  subject?: string | null; comparator?: string | null; measure?: string | null; group?: string | null
-  dose?: string | null; week?: string | null; note?: string; names?: Record<string, Record<string, boolean> | null> }
-export type GraphEdgeData = { id: string; source: string; target: string; label: string; status: string }
-export type QuestionGraph = { run_id: string; qid: string; domain: string; type?: string; closed_book?: boolean
-  counts: Record<"found" | "missed" | "wrong" | "extra" | "context", number>; truncated: number
-  elements: { nodes: { data: GraphNodeData }[]; edges: { data: GraphEdgeData }[] } }
-
-export const useRunGraph = (runId: string, qid: string, enabled = true) => useQuery({ queryKey: key(runId, "graph", qid),
-  enabled: enabled && !!runId && !!qid,
-  queryFn: ({ signal }) => getJson<QuestionGraph>(`/api/evqa/runs/${runId}/graph/${qid}`, undefined, signal) })
-
-/** GET /api/evqa/runs/{run_id}/explain/{qid} (backend/evqa/explain.py): why each true fact is right or wrong, in plain
- * words. 403 for runs that are not practice runs (their per-question outputs stay closed). */
-export type ExplainRow = { index: number; row: string; quote: string; quote_ok?: boolean; problems?: string[]
-  used_by_answer?: string[] }
-export type ExplainFact = { id: string; paper: string; truth: string; right: boolean; blame: Blame | string
-  lost_at: string; why: string; find: string; passage: { start: number; end: number; section?: string | null; text: string } | null
-  in_paper?: string | null; rows: ExplainRow[]; near_rows?: ExplainRow[] }
-export type Explain = { run_id: string; qid: string; question?: string | null; type?: string | null; scored: boolean
-  score?: number | null; exact?: boolean | null; answer_sentence?: string | null; facts: ExplainFact[]; right: number
-  note?: string; spec_mismatches?: string[]; not_reported?: { right: boolean; why: string; rows: ExplainRow[] } }
-
-export const useExplain = (runId: string, qid: string, enabled = true) => useQuery({ queryKey: key(runId, "explain", qid),
-  enabled: enabled && !!runId && !!qid, retry: false,
-  queryFn: ({ signal }) => getJson<Explain>(`/api/evqa/runs/${runId}/explain/${qid}`, undefined, signal) })
