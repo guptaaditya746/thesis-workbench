@@ -64,7 +64,7 @@ export function AppLayout() {
         </SidebarContent>
         <SidebarFooter>
           <p className="px-2 pb-1 text-xs leading-snug text-muted-foreground group-data-[collapsible=icon]:hidden">
-            All papers are made up by code. Model: claude-haiku-5-5.
+            All papers are made up. Model: claude-haiku-5-5.
           </p>
         </SidebarFooter>
         <SidebarRail />

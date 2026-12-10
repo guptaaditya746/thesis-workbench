@@ -8,24 +8,21 @@ serves the built `dist/`. It talks to the backend only over HTTP.
 
 | Page | Route | Backend |
 |---|---|---|
+| Generate | `/generate` | `/api/generate`, `/api/generate/<id>[/cancel]` |
 | Collections | `/collections`, `/collections/<run>` | `/api/kgbench/collections[/<run>]`, `/api/kgbench/collections/<run>/gold` |
+| Run systems | `/run` | `/api/systems`, `/api/systems/runs[/<id>[/cancel]]` |
 | Evaluation | `/evaluation`, `/evaluation/<run>` | `/api/kgbench/evaluation`, `/api/kgbench/collections/<run>/evaluation` |
-| Papers | `/papers`, `/papers/<corpus>/<paper>` | `/api/library/corpora`, `/api/library/<corpus>/papers[/<paper>]` |
-| Questions | `/questions` | `/api/library/<corpus>/questions[/<set>]` |
-| Ask | `/ask` | `/api/research/ask` |
-| Scores | `/scores` | `/api/library/scores/run1` |
-| New papers | `/new-papers` | `/api/requests`, `/api/requests/check` |
 
-Collections and Evaluation show the current system: the runs of `paperfactory.kgbench` under `runs/kgbench/` (three
-made-up papers, questions, private gold) and the answers of N and PaperQA2 with the scorer's results. The gold, its
-evidence and the scores are private evaluation material; these pages mark them so (`components/kgbench/status.tsx`).
-A run that is still being made, or has no evaluation files, shows what exists ("being made", "not run yet").
-Papers, Questions, Scores and New papers belong to the older number-only corpus (sidebar group "Older corpus").
+The pages follow the work: Generate starts the paper generator (`paperfactory.kgbench`) on a research idea and shows
+its five stages while it works; Collections shows the runs under `runs/kgbench/` (made-up papers, questions, private
+gold with its evidence marked in the paper text); Run systems lets N and PaperQA2 answer picked questions and shows
+every question as it is worked on; Evaluation puts the scored answers side by side. The gold, its evidence and the
+scores are private evaluation material; the pages mark them so (`components/kgbench/status.tsx`). A run that is
+still being made, or has no evaluation files, shows what exists ("being made", "not run yet").
 
 The frame (sidebar, header) is `src/components/layout/AppLayout.tsx`; the routes are `src/app/routes.tsx`; one file
-per backend router in `src/api/`. The paper reader with highlighted spans is `src/components/paper/`. The Ask
-page reads only the agent's job, never the answer keys. shadcn components live in `src/components/ui/` (add one
-with `npx shadcn add <name>`).
+per backend router in `src/api/`. The paper reader with highlighted spans is `src/components/paper/`. shadcn
+components live in `src/components/ui/` (add one with `npx shadcn add <name>`).
 
 ## Run
 
