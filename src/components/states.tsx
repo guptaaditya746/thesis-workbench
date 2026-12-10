@@ -16,6 +16,20 @@ import { cn } from "@/lib/utils"
 export function ErrorState({ error, onRetry, title = "Could not load this" }: { error: unknown; onRetry?: () => void; title?: string }) {
   const status = error instanceof ApiError ? error.status : null
   const message = error instanceof Error ? error.message : String(error)
+  // The backend answers an unknown /api path this way (webapp/app.py): the running server is older than this page.
+  const stale = status === 404 && message.startsWith("no such API endpoint")
+  if (stale) {
+    return (
+      <Alert role="alert">
+        <AlertTriangleIcon />
+        <AlertTitle>The backend needs a restart</AlertTitle>
+        <AlertDescription>
+          <p className="break-words">The running server does not know this page's data yet ({message}). Stop it and start
+            it again: <code className="rounded bg-muted px-1">uv run webapp serve --port 8080</code> in backend/.</p>
+        </AlertDescription>
+      </Alert>
+    )
+  }
   return (
     <Alert variant="destructive" role="alert">
       <AlertTriangleIcon />

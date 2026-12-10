@@ -11,7 +11,7 @@ export function RouteError() {
     <div className="mx-auto max-w-xl space-y-4 p-6">
       <ErrorState error={message} title="This page failed to render" onRetry={() => window.location.reload()} />
       <Button asChild variant="outline">
-        <Link to="/">Back to the overview</Link>
+        <Link to="/">Back to the papers</Link>
       </Button>
     </div>
   )

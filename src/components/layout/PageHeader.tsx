@@ -21,7 +21,7 @@ export function PageHeader({ title, docTitle, description, actions, children }: 
 }) {
   const name = docTitle ?? textOf(title).trim()
   useEffect(() => {
-    if (name) document.title = `${name} · Thesis Agent`
+    if (name) document.title = `${name} · Evidence QA`
   }, [name])
   return (
     <div className="flex flex-col gap-3 pb-4 sm:flex-row sm:items-start sm:justify-between">
