@@ -94,7 +94,14 @@ export interface Score {
   cited_f1?: number | null
   type?: string | null
 }
-export interface SystemAnswer { answer: string | null; status: string | null; error: string | null; seconds: number | null; score: Score | null }
+export interface Cite { evidence_id: string; paper: string | null; start: number | null; end: number | null; start_line: number | null; end_line: number | null; quote: string }
+export interface Claim { id: string; text: string; type: string | null; cites: Cite[] }
+export interface SystemAnswer {
+  answer: string | null; status: string | null; error: string | null; seconds: number | null; score: Score | null
+  /** only the redesigned System N: each claim with the passages it cites, and what stayed open */
+  claims?: Claim[]
+  unresolved?: string[]
+}
 export interface EvaluatedQuestion { id: string; question: string; arms: Record<string, SystemAnswer> }
 export interface EvaluationRun { id: string; arms: Arm[]; own_questions: boolean; questions: EvaluatedQuestion[] }
 export interface Evaluation { collection: string; private: true; note: string; questions: number; runs: EvaluationRun[] }

@@ -179,6 +179,26 @@ describe("kgbench pages", () => {
     expect(screen.getByRole("region", { name: "Answer of PaperQA2" })).toHaveTextContent("Not run yet for this question.")
   }, 60_000)
 
+  it("shows the claims of N with the passages they cite, and the open questions", async () => {
+    const claimed = { ...EVALUATION, runs: [{ ...EVALUATION.runs[0], questions: [{ ...EVALUATION.runs[0].questions[0], arms: { N: {
+      ...EVALUATION.runs[0].questions[0].arms.N,
+      claims: [{ id: "C1", text: "The passage model leads on long texts.", type: "reported", cites: [
+        { evidence_id: "E7", paper: "PaperA", start: 40, end: 76, start_line: 5, end_line: 6, quote: WIN }] }],
+      unresolved: ["Is the result repeated on short texts?"] } } }] }] }
+    server.use(
+      http.get("/api/kgbench/collections/heldout_H03/evaluation", () => HttpResponse.json(claimed)),
+      http.get("/api/kgbench/collections/heldout_H03/gold", () => HttpResponse.json(GOLD)),
+    )
+    renderRoutes(routes, "/evaluation/heldout_H03")
+    const left = await screen.findByRole("region", { name: "Answer of N" }, T)
+    const claims = await within(left).findByLabelText("Claims and sources")
+    expect(claims).toHaveTextContent("The passage model leads on long texts.")
+    expect(claims).toHaveTextContent("reported")
+    expect(claims).toHaveTextContent("PaperA · lines 5–6 · chars 40–76")
+    expect(claims).toHaveTextContent(WIN)
+    expect(within(left).getByLabelText("Open questions")).toHaveTextContent("Is the result repeated on short texts?")
+  }, 60_000)
+
   it("says not run yet when a collection has no answer or score files", async () => {
     server.use(
       http.get("/api/kgbench/collections/heldout_H09/evaluation", () => HttpResponse.json({ collection: "heldout_H09", private: true, note: "", questions: 0, runs: [] })),

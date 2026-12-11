@@ -11,7 +11,7 @@ import type { ReactNode } from "react"
 import { Link, useParams, useSearchParams } from "react-router"
 
 import {
-  collectionLink, getEvaluation, getGold, type Arm, type EvaluatedQuestion, type EvaluationRun, type Judged, type Score, type SystemAnswer,
+  collectionLink, getEvaluation, getGold, type Arm, type Claim, type EvaluatedQuestion, type EvaluationRun, type Judged, type Score, type SystemAnswer,
 } from "@/api/kgbench"
 import { PrivateNote } from "@/components/kgbench/status"
 import { PageHeader } from "@/components/layout/PageHeader"
@@ -226,10 +226,40 @@ function AnswerColumn({ name, answer, ran }: { name: string; answer: SystemAnswe
         <div className="space-y-3">
           {answer.answer !== null ? <p className="text-sm leading-relaxed break-words whitespace-pre-wrap">{answer.answer}</p>
             : <p className="text-sm text-muted-foreground">No answer.{answer.error ? ` ${answer.error}` : ""}</p>}
+          {answer.claims && answer.claims.length > 0 && <ClaimsView claims={answer.claims} />}
+          {answer.unresolved && answer.unresolved.length > 0 && (
+            <section aria-label="Open questions">
+              <h4 className="mb-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">Open questions</h4>
+              <ul className="list-disc space-y-0.5 pl-5 text-sm">{answer.unresolved.map((u) => <li key={u}>{u}</li>)}</ul>
+            </section>
+          )}
           {answer.score ? <ScoreView score={answer.score} /> : answer.answer !== null && <p className="text-xs text-muted-foreground">Not scored yet.</p>}
         </div>
       )}
     </section>
+  )
+}
+
+function ClaimsView({ claims }: { claims: Claim[] }) {
+  return (
+    <details className="rounded-md border bg-muted/20 px-2 py-1.5" aria-label="Claims and sources">
+      <summary className="cursor-pointer text-xs font-medium tracking-wide text-muted-foreground uppercase">Claims and sources ({claims.length})</summary>
+      <ol className="mt-2 space-y-3 text-sm">
+        {claims.map((c) => (
+          <li key={c.id}>
+            <p>{c.type && <Badge variant="outline" className="mr-1.5">{c.type}</Badge>}{c.text}</p>
+            {c.cites.map((cite) => (
+              <div key={cite.evidence_id} className="mt-1.5 pl-3">
+                <p className="font-mono text-xs text-muted-foreground">
+                  {cite.paper ?? "?"} · lines {cite.start_line ?? "?"}–{cite.end_line ?? "?"} · chars {cite.start ?? "?"}–{cite.end ?? "?"}
+                </p>
+                <blockquote className="mt-0.5 rounded-sm bg-muted/60 px-2 py-1 text-xs break-words whitespace-pre-wrap text-muted-foreground">{cite.quote}</blockquote>
+              </div>
+            ))}
+          </li>
+        ))}
+      </ol>
+    </details>
   )
 }
 
